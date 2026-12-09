@@ -1,0 +1,41 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cài XcodeGen và tạo project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (không ký)
+        run: |
+          xcodebuild \
+            -project PhoneCleaner.xcodeproj \
+            -scheme PhoneCleaner \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO SWIFT_OPTIMIZATION_LEVEL=-O \
+            build
+
+      - name: Đóng gói IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Debug-iphoneos/PhoneCleaner.app Payload/
+          zip -qr PhoneCleaner.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneCleaner-ipa
+          path: PhoneCleaner.ipa
