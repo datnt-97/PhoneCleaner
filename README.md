@@ -1,6 +1,8 @@
 # Phone Cleaner (SwiftUI, iOS 17+)
 
-Hai tab:
+Các tab: **Trang chủ** (tổng quan dung lượng, số có thể dọn, lối tắt), **Dọn dẹp**, **Dung lượng**, **Hệ thống**, và **Thử nghiệm** (chỉ Debug).
+
+Chi tiết:
 - **Dọn dẹp**: ảnh trùng/giống nhau (Vision feature print), screenshot, video dung lượng lớn. Xóa qua Photos framework.
 - **Dung lượng**: tổng quan ổ đĩa, phân tích thư viện ảnh (ảnh, Live Photo, screenshot, video), dung lượng thư mục của app, và trình duyệt thư mục (sắp theo dung lượng, đi sâu từng cấp, vuốt để xóa; chọn thư mục từ Files hoặc nhập đường dẫn). iOS chỉ cho xem dung lượng trong sandbox của app, nên không xem được cache của app khác.
 - **Hệ thống**: RAM, CPU, thermal, ổ đĩa, pin, model máy (chỉ dùng API công khai).
@@ -46,3 +48,12 @@ Sau đó:
 5. Windows: cài iTunes và iCloud bản tải từ apple.com (không phải bản Microsoft Store), rồi cài Sideloadly. Cắm iPhone, kéo file IPA vào Sideloadly, nhập Apple ID, bấm Start.
 6. iPhone: Cài đặt, Cài đặt chung, VPN & Quản lý thiết bị, tin cậy Apple ID của bạn.
 Apple ID miễn phí: app hết hạn sau 7 ngày (cài lại IPA là xong), tối đa 3 app sideload cùng lúc.
+
+## Tối ưu tốc độ
+- Feature print của ảnh và dung lượng từng ảnh được cache trên đĩa (Library/Caches), lần quét sau gần như tức thì.
+- Quét ảnh chạy song song (6 ảnh cùng lúc), dùng ảnh thu nhỏ 160px chế độ nhanh.
+- Tính dung lượng thư viện chạy trên mọi nhân CPU.
+- Trang chủ và tab Dung lượng dùng chung kết quả, không quét hai lần.
+
+## Quản lý app
+iOS không cho app thường liệt kê hay xóa app khác. Màn hình Ứng dụng dẫn tới Cài đặt, Dung lượng iPhone. Bản Debug có thêm thử nghiệm đọc dung lượng và gỡ app bằng private API (thường bị chặn).

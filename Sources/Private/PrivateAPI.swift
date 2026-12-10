@@ -230,6 +230,21 @@ enum PrivateAPI {
     }
 }
 
+extension PrivateAPI {
+    /// Thử gỡ app bằng LSApplicationWorkspace. Trên máy không jailbreak thường bị iOS từ chối.
+    /// Trả về true nếu đã gửi được lệnh (không có nghĩa app đã bị gỡ; hãy đọc lại danh sách để kiểm tra).
+    static func uninstall(bundleID: String) -> Bool {
+        guard let cls = NSClassFromString("LSApplicationWorkspace"),
+              let ref = (cls as AnyObject).perform(NSSelectorFromString("defaultWorkspace"))
+        else { return false }
+        let ws = ref.takeUnretainedValue()
+        let sel = NSSelectorFromString("uninstallApplication:withOptions:")
+        guard ws.responds(to: sel) else { return false }
+        _ = ws.perform(sel, with: bundleID, with: nil)
+        return true
+    }
+}
+
 struct AppUsage: Identifiable {
     let id: String
     let name: String

@@ -59,42 +59,6 @@ struct LabView: View {
     }
 }
 
-struct InstalledAppsView: View {
-    @State private var result: Result<[AppUsage], ProbeError>?
-
-    var body: some View {
-        List {
-            switch result {
-            case .success(let apps):
-                Section("\(apps.count) app · tổng \(sizeString(apps.reduce(0) { $0 + $1.total }))") {
-                    ForEach(apps) { a in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(a.name)
-                                Text("App \(sizeString(a.staticBytes)) · Dữ liệu \(sizeString(a.dynamicBytes))")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(sizeString(a.total)).font(.callout.monospacedDigit())
-                        }
-                    }
-                }
-            case .failure(let e):
-                Section {
-                    Label(e.description, systemImage: "lock.fill").foregroundStyle(.orange)
-                    Text("Từ iOS 12.2 trở đi, đọc danh sách app đã cài cần entitlement riêng của Apple. Máy không jailbreak thường trả về rỗng ở đây.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            case nil:
-                ProgressView()
-            }
-        }
-        .navigationTitle("Dung lượng từng app")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { result = PrivateAPI.installedApps() }
-    }
-}
-
 struct ProcessListView: View {
     @State private var procs: [ProcInfo] = []
     @State private var query = ""

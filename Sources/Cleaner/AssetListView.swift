@@ -19,6 +19,10 @@ struct AssetListView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
+                        if kind == .duplicates {
+                            Text("Ảnh đầu mỗi nhóm được giữ lại. Các ảnh còn lại đã được chọn sẵn để xóa. Bấm vào ảnh để đổi.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         ForEach(Array(groups.enumerated()), id: \.element.id) { idx, g in
                             VStack(alignment: .leading, spacing: 6) {
                                 if kind == .duplicates {
@@ -27,7 +31,7 @@ struct AssetListView: View {
                                 }
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 4)], spacing: 4) {
                                     ForEach(g.assets, id: \.localIdentifier) { a in
-                                        cell(a)
+                                        cell(a, keep: kind == .duplicates && a.localIdentifier == g.assets.first?.localIdentifier)
                                     }
                                 }
                             }
@@ -53,7 +57,7 @@ struct AssetListView: View {
         .safeAreaInset(edge: .bottom) {
             if !selected.isEmpty {
                 Button(role: .destructive) { confirmDelete = true } label: {
-                    Text(deleteLabel).frame(maxWidth: .infinity)
+                    Label(deleteLabel, systemImage: "trash").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
@@ -84,11 +88,8 @@ struct AssetListView: View {
     }
 
     private var deleteLabel: String {
-        if kind == .videos {
-            let bytes = selectedAssets.reduce(Int64(0)) { $0 + CleanerModel.fileSize($1) }
-            return "Xóa \(selected.count) mục · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
-        }
-        return "Xóa \(selected.count) mục"
+        let bytes = selectedAssets.reduce(Int64(0)) { $0 + AssetSize.of($1) }
+        return "Xóa \(selected.count) mục · \(sizeString(bytes))"
     }
 
     private func autoSelect() {
@@ -97,7 +98,7 @@ struct AssetListView: View {
         selected = s
     }
 
-    private func cell(_ a: PHAsset) -> some View {
+    private func cell(_ a: PHAsset, keep: Bool) -> some View {
         let isOn = selected.contains(a.localIdentifier)
         return AssetThumbnail(asset: a)
             .overlay(alignment: .topTrailing) {
@@ -107,15 +108,22 @@ struct AssetListView: View {
                     .shadow(radius: 2)
                     .padding(6)
             }
-            .overlay(alignment: .bottomLeading) {
-                if kind == .videos {
-                    Text(ByteCountFormatter.string(fromByteCount: CleanerModel.fileSize(a), countStyle: .file))
-                        .font(.caption2.bold())
-                        .padding(3)
-                        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(alignment: .topLeading) {
+                if keep {
+                    Text("GIỮ").font(.caption2.bold())
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.green, in: Capsule())
                         .foregroundStyle(.white)
-                        .padding(4)
+                        .padding(5)
                 }
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(sizeString(AssetSize.of(a)))
+                    .font(.caption2.bold())
+                    .padding(3)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+                    .foregroundStyle(.white)
+                    .padding(4)
             }
             .opacity(isOn ? 0.75 : 1)
             .contentShape(Rectangle())

@@ -14,6 +14,13 @@ struct PhotoStats {
     var videos = MediaBucket()
     var totalBytes: Int64 { photos.bytes + screenshots.bytes + live.bytes + videos.bytes }
     var totalCount: Int { photos.count + screenshots.count + live.count + videos.count }
+
+    mutating func merge(_ o: PhotoStats) {
+        photos.count += o.photos.count; photos.bytes += o.photos.bytes
+        screenshots.count += o.screenshots.count; screenshots.bytes += o.screenshots.bytes
+        live.count += o.live.count; live.bytes += o.live.bytes
+        videos.count += o.videos.count; videos.bytes += o.videos.bytes
+    }
 }
 
 struct SandboxItem: Identifiable {
@@ -23,6 +30,7 @@ struct SandboxItem: Identifiable {
     var size: Int64?
 }
 
+/// Dùng chung cho Trang chủ và tab Dung lượng, nên chỉ phân tích một lần.
 @MainActor
 final class StorageModel: ObservableObject {
     @Published var diskTotal: Int64 = 0
@@ -34,6 +42,7 @@ final class StorageModel: ObservableObject {
     @Published var photoProgress: Double = 0
 
     var diskUsed: Int64 { max(0, diskTotal - diskFree) }
+    var diskUsedFraction: Double { diskTotal == 0 ? 0 : Double(diskUsed) / Double(diskTotal) }
     var sandboxTotal: Int64 {
         // Library đã gồm Caches nên không cộng Caches hai lần.
         sandbox.filter { $0.id != "caches" }.compactMap(\.size).reduce(0, +)
@@ -70,7 +79,7 @@ final class StorageModel: ObservableObject {
         for item in sandbox {
             let id = item.id, url = item.url
             Task {
-                let (s, _) = await Task.detached { FS.directorySize(url) }.value
+                let (s, _) = await Task.detached(priority: .utility) { FS.directorySize(url) }.value
                 if let i = sandbox.firstIndex(where: { $0.id == id }) { sandbox[i].size = s }
             }
         }
@@ -88,6 +97,10 @@ final class StorageModel: ObservableObject {
 
     // MARK: - Thư viện ảnh
 
+    func scanPhotosIfNeeded() async {
+        if photoStats == nil { await scanPhotos() }
+    }
+
     func scanPhotos() async {
         guard !isScanningPhotos else { return }
         isScanningPhotos = true
@@ -99,36 +112,56 @@ final class StorageModel: ObservableObject {
         isScanningPhotos = false
     }
 
-    nonisolated static func totalSize(_ a: PHAsset) -> Int64 {
-        PHAssetResource.assetResources(for: a).reduce(Int64(0)) {
-            $0 + (($1.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0)
-        }
-    }
-
+    /// Tính song song trên mọi nhân CPU, dung lượng từng ảnh được cache nên lần sau gần như tức thì.
     nonisolated static func computePhotoStats(progress: @escaping @Sendable (Double) -> Void) async -> PhotoStats {
-        var s = PhotoStats()
         let result = PHAsset.fetchAssets(with: nil)
-        let n = max(result.count, 1)
-        result.enumerateObjects { a, i, _ in
-            let size = totalSize(a)
-            if a.mediaType == .video {
-                s.videos.count += 1; s.videos.bytes += size
-            } else if a.mediaSubtypes.contains(.photoScreenshot) {
-                s.screenshots.count += 1; s.screenshots.bytes += size
-            } else if a.mediaSubtypes.contains(.photoLive) {
-                s.live.count += 1; s.live.bytes += size
-            } else {
-                s.photos.count += 1; s.photos.bytes += size
+        let n = result.count
+        guard n > 0 else { return PhotoStats() }
+        var list = [PHAsset]()
+        list.reserveCapacity(n)
+        result.enumerateObjects { a, _, _ in list.append(a) }
+        let assets = list
+
+        let stripes = max(2, ProcessInfo.processInfo.activeProcessorCount)
+        var partial = [PhotoStats](repeating: PhotoStats(), count: stripes)
+        let counter = Counter()
+        partial.withUnsafeMutableBufferPointer { buf in
+            let out = buf
+            DispatchQueue.concurrentPerform(iterations: stripes) { s in
+                var st = PhotoStats()
+                var i = s
+                var local = 0
+                while i < n {
+                    let a = assets[i]
+                    let size = AssetSize.of(a)
+                    if a.mediaType == .video {
+                        st.videos.count += 1; st.videos.bytes += size
+                    } else if a.mediaSubtypes.contains(.photoScreenshot) {
+                        st.screenshots.count += 1; st.screenshots.bytes += size
+                    } else if a.mediaSubtypes.contains(.photoLive) {
+                        st.live.count += 1; st.live.bytes += size
+                    } else {
+                        st.photos.count += 1; st.photos.bytes += size
+                    }
+                    i += stripes
+                    local += 1
+                    if local % 100 == 0 { progress(Double(counter.add(100)) / Double(n)) }
+                }
+                out[s] = st
             }
-            if i % 200 == 0 { progress(Double(i) / Double(n)) }
         }
-        return s
+        Caches.sizes.prune(keeping: Set(assets.map(\.cacheKey)))
+        Caches.sizes.save()
+
+        var total = PhotoStats()
+        for p in partial { total.merge(p) }
+        return total
     }
 }
 
 struct StorageView: View {
     @EnvironmentObject var cleaner: CleanerModel
-    @StateObject private var model = StorageModel()
+    @EnvironmentObject var model: StorageModel
 
     @State private var showImporter = false
     @State private var showPathAlert = false
@@ -181,7 +214,7 @@ struct StorageView: View {
 
     private var overviewSection: some View {
         Section("Bộ nhớ trong") {
-            ProgressView(value: model.diskTotal == 0 ? 0 : Double(model.diskUsed) / Double(model.diskTotal))
+            ProgressView(value: model.diskUsedFraction)
             LabeledContent("Tổng", value: sizeString(model.diskTotal))
             LabeledContent("Đã dùng", value: sizeString(model.diskUsed))
             LabeledContent("Còn trống", value: sizeString(model.diskFree))
@@ -205,7 +238,7 @@ struct StorageView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             } else if model.isScanningPhotos {
                 ProgressView(value: model.photoProgress)
-                Text("Đang tính dung lượng từng ảnh và video…").font(.footnote).foregroundStyle(.secondary)
+                Text("Đang tính dung lượng ảnh và video…").font(.footnote).foregroundStyle(.secondary)
             } else if let p = model.photoStats {
                 mediaRow("Ảnh", "photo", p.photos, total: p.totalBytes)
                 mediaRow("Live Photo", "livephoto", p.live, total: p.totalBytes)
@@ -269,6 +302,7 @@ struct StorageView: View {
             }
             Button("Chọn thư mục từ Files…") { showImporter = true }
             Button("Đi tới đường dẫn…") { showPathAlert = true }
+            NavigationLink("Ứng dụng đã cài") { AppsView() }
         }
     }
 }

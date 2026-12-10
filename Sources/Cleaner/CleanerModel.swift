@@ -25,6 +25,9 @@ final class CleanerModel: ObservableObject {
     @Published var duplicateGroups: [AssetGroup] = []
     @Published var screenshots: [AssetGroup] = []
     @Published var largeVideos: [AssetGroup] = []
+    @Published var dupSavings: Int64 = 0
+    @Published var screenshotBytes: Int64 = 0
+    @Published var videoBytes: Int64 = 0
     @Published var isScanning = false
     @Published var progress: Double = 0
     @Published var statusText = ""
@@ -32,14 +35,17 @@ final class CleanerModel: ObservableObject {
     /// Khoảng cách feature-print càng nhỏ càng giống. 0 = y hệt.
     @Published var threshold: Float = 0.3
 
-    static let maxPhotos = 2000   // quét tối đa N ảnh mới nhất
-    static let window = 40        // chỉ so sánh với 40 ảnh kế tiếp theo thời gian
+    nonisolated static let maxPhotos = 3000    // quét tối đa N ảnh mới nhất
+    nonisolated static let window = 40         // chỉ so sánh với 40 ảnh kế tiếp theo thời gian
+    nonisolated static let concurrency = 6     // số ảnh xử lý song song
 
-    private var hasScanned = false
+    private(set) var hasScanned = false
     private var scannedAssets: [PHAsset] = []
     private var prints: [VNFeaturePrintObservation?] = []
+    private var savingsTask: Task<Void, Never>?
 
     var isAuthorized: Bool { access == .authorized || access == .limited }
+    var totalSavings: Int64 { dupSavings + screenshotBytes + videoBytes }
 
     func groups(for kind: CleanKind) -> [AssetGroup] {
         switch kind {
@@ -75,8 +81,9 @@ final class CleanerModel: ObservableObject {
         let (shots, vids) = await Self.quickScan()
         screenshots = shots.isEmpty ? [] : [AssetGroup(assets: shots)]
         largeVideos = vids.isEmpty ? [] : [AssetGroup(assets: vids)]
+        updateSavings()
 
-        statusText = "Đang phân tích ảnh…"
+        statusText = "Đang phân tích ảnh giống nhau…"
         let assets = await Self.fetchRecentPhotos(limit: Self.maxPhotos)
         scannedPhotoCount = assets.count
         let result = await Self.computePrints(assets) { [weak self] v in
@@ -87,12 +94,37 @@ final class CleanerModel: ObservableObject {
         regroup()
         progress = 1
         statusText = "Đã quét \(assets.count) ảnh"
+
+        Caches.prints.prune(keeping: Set(assets.map(\.cacheKey)))
+        Caches.prints.save()
     }
 
-    /// Gom nhóm lại theo ngưỡng hiện tại (không cần tính lại feature print).
+    /// Gom nhóm lại theo ngưỡng hiện tại (không phải tính lại feature print).
     func regroup() {
         let idx = Self.group(prints: prints, threshold: threshold, window: Self.window)
         duplicateGroups = idx.map { AssetGroup(assets: $0.map { scannedAssets[$0] }) }
+        updateSavings()
+    }
+
+    /// Tính dung lượng có thể tiết kiệm, chạy nền và dùng cache.
+    func updateSavings() {
+        let dups = duplicateGroups.flatMap { $0.assets.dropFirst() }
+        let shots = screenshots.first?.assets ?? []
+        let vids = largeVideos.first?.assets ?? []
+        savingsTask?.cancel()
+        savingsTask = Task {
+            let r = await Task.detached(priority: .utility) { () -> (Int64, Int64, Int64) in
+                let d = dups.reduce(Int64(0)) { $0 + AssetSize.of($1) }
+                let s = shots.reduce(Int64(0)) { $0 + AssetSize.of($1) }
+                let v = vids.reduce(Int64(0)) { $0 + AssetSize.of($1) }
+                Caches.sizes.save()
+                return (d, s, v)
+            }.value
+            guard !Task.isCancelled else { return }
+            dupSavings = r.0
+            screenshotBytes = r.1
+            videoBytes = r.2
+        }
     }
 
     // MARK: - Xóa
@@ -113,6 +145,7 @@ final class CleanerModel: ObservableObject {
             duplicateGroups = strip(duplicateGroups, minCount: 2)
             screenshots = strip(screenshots, minCount: 1)
             largeVideos = strip(largeVideos, minCount: 1)
+            updateSavings()
             return true
         } catch {
             return false // người dùng bấm Hủy hoặc lỗi
@@ -128,12 +161,18 @@ final class CleanerModel: ObservableObject {
         var shots: [PHAsset] = []
         PHAsset.fetchAssets(with: .image, options: sopts).enumerateObjects { a, _, _ in shots.append(a) }
 
-        var vids: [(PHAsset, Int64)] = []
-        PHAsset.fetchAssets(with: .video, options: nil).enumerateObjects { a, _, _ in
-            vids.append((a, fileSize(a)))
+        var vids: [PHAsset] = []
+        PHAsset.fetchAssets(with: .video, options: nil).enumerateObjects { a, _, _ in vids.append(a) }
+        // Tính dung lượng song song, có cache.
+        var sizes = [Int64](repeating: 0, count: vids.count)
+        let all = vids
+        sizes.withUnsafeMutableBufferPointer { buf in
+            let b = buf
+            DispatchQueue.concurrentPerform(iterations: all.count) { i in b[i] = AssetSize.of(all[i]) }
         }
-        let top = vids.sorted { $0.1 > $1.1 }.prefix(50).map(\.0)
-        return (shots, Array(top))
+        Caches.sizes.save()
+        let order = vids.indices.sorted { sizes[$0] > sizes[$1] }.prefix(50)
+        return (shots, order.map { vids[$0] })
     }
 
     nonisolated static func fetchRecentPhotos(limit: Int) async -> [PHAsset] {
@@ -145,21 +184,48 @@ final class CleanerModel: ObservableObject {
         return out
     }
 
+    /// Tính feature print song song (giới hạn số luồng), ảnh đã có trong cache thì bỏ qua.
     nonisolated static func computePrints(
         _ assets: [PHAsset],
         progress: @escaping @Sendable (Double) -> Void
     ) async -> [VNFeaturePrintObservation?] {
-        var out: [VNFeaturePrintObservation?] = []
-        out.reserveCapacity(assets.count)
-        for (i, a) in assets.enumerated() {
-            if let img = await thumbnail(a, side: 224) {
-                out.append(featurePrint(img))
-            } else {
-                out.append(nil)
+        let n = assets.count
+        var out = [VNFeaturePrintObservation?](repeating: nil, count: n)
+        guard n > 0 else { return out }
+        await withTaskGroup(of: (Int, VNFeaturePrintObservation?).self) { group in
+            var next = 0
+            for _ in 0..<min(concurrency, n) {
+                let i = next; next += 1
+                let a = assets[i]
+                group.addTask { (i, await featurePrint(for: a)) }
             }
-            if i % 10 == 0 { progress(Double(i) / Double(max(assets.count, 1))) }
+            var done = 0
+            for await (i, p) in group {
+                out[i] = p
+                done += 1
+                if done % 20 == 0 { progress(Double(done) / Double(n)) }
+                if next < n {
+                    let j = next; next += 1
+                    let a = assets[j]
+                    group.addTask { (j, await featurePrint(for: a)) }
+                }
+            }
         }
         return out
+    }
+
+    nonisolated static func featurePrint(for a: PHAsset) async -> VNFeaturePrintObservation? {
+        let key = a.cacheKey
+        if let data = Caches.prints.get(key),
+           let obs = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data) {
+            return obs
+        }
+        guard let img = await thumbnail(a, side: 160, fast: true),
+              let obs = featurePrint(img) else { return nil }
+        if let data = try? NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true) {
+            Caches.prints.set(key, data)
+        }
+        return obs
     }
 
     nonisolated static func featurePrint(_ image: UIImage) -> VNFeaturePrintObservation? {
@@ -190,29 +256,26 @@ final class CleanerModel: ObservableObject {
         return out
     }
 
-    // MARK: - Tiện ích
+    // MARK: - Ảnh thu nhỏ
 
-    nonisolated static func thumbnail(_ asset: PHAsset, side: CGFloat) async -> UIImage? {
+    nonisolated static func thumbnail(_ asset: PHAsset, side: CGFloat, fast: Bool = false) async -> UIImage? {
         await withCheckedContinuation { cont in
             let o = PHImageRequestOptions()
-            o.deliveryMode = .highQualityFormat
+            o.deliveryMode = fast ? .fastFormat : .highQualityFormat
             o.resizeMode = .fast
             o.isNetworkAccessAllowed = false   // bỏ qua ảnh chỉ có trên iCloud
             o.isSynchronous = false
+            let once = Once()
             PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: CGSize(width: side, height: side),
                 contentMode: .aspectFill,
                 options: o
             ) { img, info in
-                if (info?[PHImageResultIsDegradedKey] as? Bool) == true { return }
-                cont.resume(returning: img)
+                // Chế độ fast chỉ trả một lần; chế độ chất lượng cao có thể trả bản nháp trước.
+                if !fast, (info?[PHImageResultIsDegradedKey] as? Bool) == true { return }
+                once.run { cont.resume(returning: img) }
             }
         }
-    }
-
-    nonisolated static func fileSize(_ asset: PHAsset) -> Int64 {
-        let res = PHAssetResource.assetResources(for: asset)
-        return (res.first?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
     }
 }
