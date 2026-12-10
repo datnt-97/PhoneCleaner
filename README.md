@@ -2,6 +2,7 @@
 
 Hai tab:
 - **Dọn dẹp**: ảnh trùng/giống nhau (Vision feature print), screenshot, video dung lượng lớn. Xóa qua Photos framework.
+- **Dung lượng**: tổng quan ổ đĩa, phân tích thư viện ảnh (ảnh, Live Photo, screenshot, video), dung lượng thư mục của app, và trình duyệt thư mục (sắp theo dung lượng, đi sâu từng cấp, vuốt để xóa; chọn thư mục từ Files hoặc nhập đường dẫn). iOS chỉ cho xem dung lượng trong sandbox của app, nên không xem được cache của app khác.
 - **Hệ thống**: RAM, CPU, thermal, ổ đĩa, pin, model máy (chỉ dùng API công khai).
 - **Thử nghiệm** (chỉ bản Debug): private API qua dlopen/dlsym: sức khỏe pin, cycle, nhiệt pin (IOKit AppleSmartBattery), tải GPU (IOAccelerator), MobileGestalt, danh sách tiến trình, và trình khám phá IORegistry để tự mò class/khóa mới.
 

@@ -193,5 +193,48 @@ enum PrivateAPI {
         }
         return out.sorted { ($0.footprint ?? 0, $1.name) > ($1.footprint ?? 0, $0.name) }
     }
+
+    // MARK: - Dung lượng từng app (LSApplicationWorkspace)
+
+    private static func kv(_ o: AnyObject, _ key: String) -> Any? {
+        // Kiểm tra selector trước, vì KVC với khóa không tồn tại sẽ ném NSException (không bắt được trong Swift).
+        guard o.responds(to: NSSelectorFromString(key)) else { return nil }
+        return (o as? NSObject)?.value(forKey: key)
+    }
+
+    /// Thử lấy danh sách app đã cài và dung lượng. Trên iOS mới thường bị chặn (trả về rỗng).
+    static func installedApps() -> Result<[AppUsage], ProbeError> {
+        guard let cls = NSClassFromString("LSApplicationWorkspace") else {
+            return .failure(.unavailable("LSApplicationWorkspace"))
+        }
+        let clsObj = cls as AnyObject
+        guard let wsRef = clsObj.perform(NSSelectorFromString("defaultWorkspace")) else {
+            return .failure(.unavailable("defaultWorkspace"))
+        }
+        let ws = wsRef.takeUnretainedValue()
+        let sel = NSSelectorFromString("allInstalledApplications")
+        guard ws.responds(to: sel),
+              let ref = ws.perform(sel),
+              let apps = ref.takeUnretainedValue() as? [AnyObject]
+        else { return .failure(.unavailable("allInstalledApplications")) }
+        if apps.isEmpty { return .failure(.denied(-1)) }
+
+        let out = apps.map { app -> AppUsage in
+            let bundleID = kv(app, "bundleIdentifier") as? String ?? "?"
+            let name = kv(app, "localizedName") as? String ?? bundleID
+            let st = (kv(app, "staticDiskUsage") as? NSNumber)?.int64Value ?? 0
+            let dy = (kv(app, "dynamicDiskUsage") as? NSNumber)?.int64Value ?? 0
+            return AppUsage(id: bundleID, name: name, staticBytes: st, dynamicBytes: dy)
+        }
+        return .success(out.sorted { $0.total > $1.total })
+    }
+}
+
+struct AppUsage: Identifiable {
+    let id: String
+    let name: String
+    let staticBytes: Int64    // bản thân app
+    let dynamicBytes: Int64   // dữ liệu và cache của app
+    var total: Int64 { staticBytes + dynamicBytes }
 }
 #endif

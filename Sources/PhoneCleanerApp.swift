@@ -17,6 +17,8 @@ struct ContentView: View {
         TabView {
             CleanerView()
                 .tabItem { Label("Dọn dẹp", systemImage: "sparkles") }
+            StorageView()
+                .tabItem { Label("Dung lượng", systemImage: "chart.pie") }
             SystemView()
                 .tabItem { Label("Hệ thống", systemImage: "cpu") }
             #if PRIVATE_APIS
